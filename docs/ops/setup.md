@@ -1,123 +1,103 @@
-🟦🟦 
+# TIME-EVE timeline setup
 
-Locked. **Canonical = int64 Unix seconds.** 
+Canonical time is signed int64 Unix seconds in UTC. Rooms are pre-created or
+inserted by a controlled process, never automatically spawned by teleport.
+Strict teleport enforcement and event insertion are separate work.
 
-Rooms are **strictly pre-created / programmatically inserted** (no auto-spawn on teleport). 
+## Canonical anchors
 
-That’s a strong, upgrade-safe foundation.
+- 1,200 month-start rooms, January 1970 through December 2069 inclusive.
+- Room key: `UTC:<unix_seconds>`; persistent attribute: `room.db.utc`.
+- ISO UTC aliases, e.g. `1970-01-01T00:00:00Z`.
+- Adjacent anchors have `prev` and `next` exits (2,398 directed exits total).
 
-## Canonical room labeling (simple + unambiguous)
+## Fresh installation (Ubuntu 24.04, Python 3.12+)
 
-Use **room.key as the canonical label** and store the integer too:
-
-* `room.key = "UTC:<unix_seconds>"`  *(canonical, human + machine readable)*
-* `room.db.utc = <unix_seconds>`     *(int64 identity)*
-* `room.aliases += ["1970-01-01T00:00:00Z"]` *(optional human alias)*
-
-This lets you `goto UTC:1123200` exactly, every time, using built-in movement/search.
-
-## Bootstrap plan (built-in, no framework mods)
-
-1. **Create 1200 anchor rooms** at the first second of each month (1970–2069).
-
-2. **Link exits**:
-
-   * each anchor gets `next` → next anchor
-   * each anchor gets `prev` → previous anchor
-
-3. **Strict rule**: teleport only works to existing rooms (anchors/events).
-   New UTC rooms are created only by your controlled process.
-
-## One-time population using `evennia shell` (no game code changes)
-
-From `/opt/evennia/TIMELINE` with venv active:
+Install Git, Python, venv, Python development headers and build tools. From
+a writable installation directory such as /opt/evennia:
 
 ```bash
-evennia shell
+git clone https://github.com/SOPHY-AGI/TIME-EVE.git
+python3 -m venv evenv
+source evenv/bin/activate
+python -m pip install -e TIME-EVE
+evennia --init TIMELINE
+cd TIMELINE
+evennia migrate
+python -m pip check
+evennia check
+evennia status
 ```
 
-Then paste this in the shell:
+Create the owner account when prompted. Do not store credentials in Git.
+Back up the database before first startup.
 
-```python
-from datetime import datetime, timezone
-from evennia.utils.create import create_object, create_exit
-from evennia.utils.search import search_object
+The generated game template includes `world/timeline.py` and an
+`at_initial_setup` hook. The hook runs after Evennia creates reserved
+objects #1 and #2. Do not populate a fresh database before those objects
+exist. When activation is authorized, run `evennia start`.
 
-ROOM_TC = "typeclasses.rooms.Room"   # default game room typeclass
-EXIT_TC = "typeclasses.exits.Exit"   # default game exit typeclass
+The bootstrap uses a single database transaction and creates exits via
+`create_object(Exit, key=..., location=..., destination=...)`. There is no
+`create_exit` function in this fork. Conflicting existing exits cause the
+transaction to fail rather than silently overwrite them. Do not rerun the
+anchor bootstrap after inserting event rooms between anchors.
 
-def iso_z(dt):
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+Existing game directories are not automatically updated by changes to
+the source template. Review and selectively copy the patched modules
+and hook, preserving local customizations. An already completed initial
+setup does not rerun its hook automatically.
 
-# Generate month-start UTC instants: 1970-01-01 .. 2069-12-01 (inclusive) = 1200 months
-anchors = []
-for year in range(1970, 2070):
-    for month in range(1, 13):
-        dt = datetime(year, month, 1, 0, 0, 0, tzinfo=timezone.utc)
-        utc = int(dt.timestamp())
-        key = f"UTC:{utc}"
-        iso = iso_z(dt)
-        anchors.append((utc, key, iso))
+## Read-only topology audit
 
-# Create rooms (idempotent: skip if exists)
-rooms = []
-for utc, key, iso in anchors:
-    existing = search_object(key, exact=True)
-    if existing:
-        room = existing[0]
-    else:
-        room = create_object(ROOM_TC, key=key)
-        room.db.utc = utc
-        room.aliases.add(iso)   # optional human-friendly alias
-    rooms.append(room)
+Run from the game directory with the virtual environment active:
 
-# Sort by utc to be safe
-rooms.sort(key=lambda r: r.db.utc)
-
-# Helper to remove old next/prev exits (if rerun)
-def delete_exit(room, name):
-    ex = [o for o in room.contents if o.__class__.__name__.lower().endswith("exit") and o.key == name]
-    for e in ex:
-        e.delete()
-
-# Link prev/next exits
-for i, room in enumerate(rooms):
-    delete_exit(room, "prev")
-    delete_exit(room, "next")
-    if i > 0:
-        create_exit(EXIT_TC, key="prev", location=room, destination=rooms[i-1])
-    if i < len(rooms) - 1:
-        create_exit(EXIT_TC, key="next", location=room, destination=rooms[i+1])
-
-print(f"Anchors created/verified: {len(rooms)}")
-print("First:", rooms[0].key, rooms[0].db.utc, rooms[0].aliases.all())
-print("Last: ", rooms[-1].key, rooms[-1].db.utc, rooms[-1].aliases.all())
+```bash
+evennia shell -c '
+from evennia.objects.models import ObjectDB
+rooms = sorted(
+    ObjectDB.objects.filter(
+        db_key__startswith="UTC:",
+        db_typeclass_path="typeclasses.rooms.Room"
+    ),
+    key=lambda r: r.db.utc
+)
+exits = ObjectDB.objects.filter(
+    db_location__in=rooms,
+    db_typeclass_path="typeclasses.exits.Exit"
+).count()
+errors = [
+    (r.key, name)
+    for i, r in enumerate(rooms)
+    for name, j in (("prev", i-1), ("next", i+1))
+    if [e.destination for e in r.contents if e.key == name]
+    != ([rooms[j]] if 0 <= j < len(rooms) else [])
+]
+print("ANCHORS:", len(rooms))
+print("EXITS:", exits)
+print("ADJACENCY ERRORS:", len(errors))
+assert (len(rooms), exits, len(errors)) == (1200, 2398, 0)
+print("TIMELINE INTEGRITY: PASS")
+'
 ```
 
-Exit the shell:
+Expected: 1,200 anchors, 2,398 exits, zero adjacency errors.
+Origin: UTC:0. Terminus: UTC:3153081600.
 
-```python
-exit()
-```
+For live verification, log in as an administrator and try
+`teleport UTC:0`, `next`, and `prev`.
 
-## Verify in-game using built-ins
+## Deployment evidence (2026-12-25)
 
-In the web client (as admin):
+Evennia 6.0.0 at base ab03d757b was deployed on Ubuntu 24.04 ARM64.
+Initial setup originally failed because missing nonpersistent breadcrumb
+attributes returned None, causing list(None). Both account and object
+breadcrumb helpers were repaired. The subsequent bootstrap and server
+restart succeeded, and the read-only audit returned 1,200 anchors,
+2,398 exits, zero adjacency errors. Live traversal was not yet tested.
 
-* `goto UTC:0`  *(1970-01-01T00:00:00Z)*
-* `next`
-* `prev`
-* `goto 2045-01-01T00:00:00Z` *(works if you kept ISO aliases)*
+## Future event insertion
 
-## Strict insertion (later, still upgrade-safe)
-
-When your process adds an event at exact UTC:
-
-* it creates a new room `UTC:<t>`
-* splices it between the correct neighbors by rewiring only:
-
-  * predecessor’s `next`
-  * successor’s `prev`
-  * new room’s `prev/next`
-
-No auto-creation on user teleport.
+Create a room with its canonical UTC key, then splice it between its
+temporal neighbors by updating the four relevant prev/next links.
+No automatic room creation on teleport.
