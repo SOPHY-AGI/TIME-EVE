@@ -8,7 +8,7 @@ class Account(DefaultAccount):
 
     def remember_breadcrumb(self, event, **details):
         """Store lightweight account flow notes on ``ndb`` for debugging."""
-        trail = list(getattr(self.ndb, "dev_breadcrumbs", []))
+        trail = list(getattr(self.ndb, "dev_breadcrumbs", None) or [])
         trail.append({"event": event, "details": details})
         self.ndb.dev_breadcrumbs = trail[-20:]
 

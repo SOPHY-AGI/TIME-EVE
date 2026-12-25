@@ -38,7 +38,7 @@ class ObjectParent:
         Returns:
             The breadcrumb entry that was stored.
         """
-        trail = list(getattr(self.ndb, "dev_breadcrumbs", []))
+        trail = list(getattr(self.ndb, "dev_breadcrumbs", None) or [])
         entry = {
             "timestamp": datetime.now(tz=timezone.utc).isoformat(timespec="seconds"),
             "event": event,
@@ -50,7 +50,7 @@ class ObjectParent:
 
     def get_breadcrumbs(self) -> list[dict[str, Any]]:
         """Return the current runtime breadcrumb trail."""
-        return list(getattr(self.ndb, "dev_breadcrumbs", []))
+        return list(getattr(self.ndb, "dev_breadcrumbs", None) or [])
 
     def clear_breadcrumbs(self) -> None:
         """Clear the stored runtime breadcrumbs."""
